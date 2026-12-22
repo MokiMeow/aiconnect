@@ -339,6 +339,38 @@ test('pieces join by their call id only, so two parallel calls of one name keep 
   assert.throws(() => read(), { status: 400, message: 'A function response answers search, which no open call made' });
 });
 
+// The second call got `call_2`, the id the app gave the first, so the first call's second piece read as the second
+// call's result, and that call's own result was refused.
+test('a call without an id takes none the app gave another call, before it or after it', () => {
+  const call = (name: string, id?: string) => ({ functionCall: { id, name, args: {} } });
+  const answer = (name: string, response: object, id?: string) => ({ functionResponse: { id, name, response } });
+  const read = (...contents: object[]) => geminiContents.read(
+    { contents: [...QUESTION, ...contents] }, URL_GENERATE,
+  ).request.messages.filter(({ role }) => role === 'tool');
+  assert.deepEqual(read(
+    { role: 'model', parts: [call('search', 'call_2'), call('stock')] },
+    { role: 'user', parts: [
+      answer('search', { title: 'Emma' }, 'call_2'), answer('search', { title: 'Persuasion' }, 'call_2'),
+      answer('stock', { count: 7 }),
+    ] },
+  ), [
+    { role: 'tool', toolCallId: 'call_2', name: 'search', content: '{"title":"Emma"}\n{"title":"Persuasion"}' },
+    { role: 'tool', toolCallId: 'call_3', name: 'stock', content: '{"count":7}' },
+  ]);
+  // The id comes later: in the same answer, then in a later one.
+  assert.deepEqual(read(
+    { role: 'model', parts: [call('stock'), call('search', 'call_1')] },
+    { role: 'user', parts: [answer('search', { title: 'Emma' }, 'call_1'), answer('stock', { count: 7 })] },
+    { role: 'model', parts: [call('stock'), call('search', 'call_2')] },
+    { role: 'user', parts: [answer('stock', { count: 3 }), answer('search', { title: 'Dune' }, 'call_2')] },
+  ), [
+    { role: 'tool', toolCallId: 'call_1', name: 'search', content: '{"title":"Emma"}' },
+    { role: 'tool', toolCallId: 'call_3', name: 'stock', content: '{"count":7}' },
+    { role: 'tool', toolCallId: 'call_5', name: 'stock', content: '{"count":3}' },
+    { role: 'tool', toolCallId: 'call_2', name: 'search', content: '{"title":"Dune"}' },
+  ]);
+});
+
 test('a file part whose type, data, name or address is not a text is refused with a 400 that names the field', () => {
   const read = (part: Record<string, unknown>) => geminiContents.read(
     { contents: [{ role: 'user', parts: [{ text: 'What is on this page?' }, part] }] }, URL_GENERATE,
